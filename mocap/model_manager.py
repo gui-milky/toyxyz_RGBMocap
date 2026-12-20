@@ -141,6 +141,10 @@ def receipt_path(model):
 
 
 def installed_files(model):
+    from .colab_config import is_colab_mode
+    if is_colab_mode():
+        # Never touch `<drive_root>/models/` in Colab Stream-files mode.
+        return ()
     payload = entry(model.path, HOME)
     if payload is None:
         return ()
@@ -149,6 +153,10 @@ def installed_files(model):
 
 
 def installed_models():
+    from .colab_config import is_colab_mode, remote_models_status
+    if is_colab_mode():
+        status = remote_models_status() or {}
+        return [model for model in MODELS_LIST if isinstance(status.get(model.key), dict) and status[model.key].get('ready')]
     # Include broken installations and externally linked paths so users can see them.
     return [model for model in MODELS_LIST if os.path.lexists(model.path)]
 

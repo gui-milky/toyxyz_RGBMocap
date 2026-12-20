@@ -12,6 +12,19 @@ KEYS = ("RGB_MOCAP_DATA", "PYTHONHOME", "PYTHONPATH", "PYTHONDONTWRITEBYTECODE",
         "HF_HOME", "TORCH_HOME", "XDG_CACHE_HOME")
 
 def schedule_check(window, report, finished):
+    if os.environ.get("RGB_MOCAP_THIN_BUILD") == "1":
+        from .colab_config import load_settings
+        atomic_json(Path(report), dict(
+            success=True,
+            message="Thin Colab client started cleanly without PyTorch.",
+            frozen=bool(getattr(sys, "frozen", False)),
+            thin_build=True,
+            backend=load_settings().get("backend"),
+            root=str(ROOT), home=str(HOME), models=str(MODELS), projects=str(PROJECTS),
+            cwd=os.getcwd(), environment={k: os.environ.get(k) for k in KEYS},
+            inference_imported="torch" in sys.modules, worker=None, stderr=""))
+        QTimer.singleShot(50, lambda: finished(True))
+        return
     process = QProcess(window)
     timer = QTimer(window)
     timer.setSingleShot(True)

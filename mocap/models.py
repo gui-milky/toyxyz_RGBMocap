@@ -317,6 +317,9 @@ STAGE_REQUIREMENTS = {
 
 
 def ready(model: Model) -> bool:
+    from .colab_config import is_colab_mode, remote_model_ready
+    if is_colab_mode():
+        return remote_model_ready(model.key)
     valid=model.path.is_file() and model.path.stat().st_size >= model.minimum_bytes
     if valid and (model.key.startswith(('flow','hand','exmr','mamma','phmr','gemx','sam31','rife','vidihand2_'))
                   or model.key in (*MOSE3_KEYS,'smplh','mano_right','pear_geocalib')):
@@ -496,6 +499,39 @@ def import_model_file(key: str, source: Path) -> Path:
         if license_file.exists() and license_file.resolve()!=(model.path.parent/'LICENSE.txt').resolve():shutil.copy2(license_file,model.path.parent/'LICENSE.txt')
     finally:temporary.unlink(missing_ok=True)
     return model.path
+
+
+def import_model_to_drive(key: str, source: Path, drive_root: Path) -> Path:
+    """Validate a user-supplied model file locally and copy it into Google Drive.
+
+    Never reads or hashes existing files inside `<drive_root>/models/`.
+    """
+    import os
+    model = BY_KEY[key]
+    source = Path(source)
+    if not source.is_file():
+        raise ValueError('Selected model file does not exist.')
+    if source.stat().st_size < model.minimum_bytes:
+        raise ValueError('The file is too small. Select an extracted model file.')
+    if model.key == 'smplx':
+        import numpy as np
+        with np.load(source, allow_pickle=False) as data:
+            required = {'v_template', 'shapedirs', 'posedirs', 'kintree_table'}
+            if not required.issubset(data.files):
+                raise ValueError('The selected file does not match the required SMPL-X model format.')
+    digest = sha256(source)
+    if model.expected_sha256 and digest != model.expected_sha256:
+        raise ValueError('This file does not match the supported official ' + model.name + '.')
+    target = Path(drive_root) / 'models' / model.relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + '.partial')
+    try:
+        shutil.copy2(source, tmp)
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+    return target
 
 
 def import_body_model(source: Path) -> Path:

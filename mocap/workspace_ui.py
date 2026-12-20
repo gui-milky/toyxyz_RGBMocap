@@ -3,7 +3,7 @@ from .tooltips import tooltip_text, plain_tooltip
 from .console_log import ConsoleLog
 from PySide6.QtCore import Qt, QSize, QTimer
 from PySide6.QtGui import QIcon, QKeySequence
-from PySide6.QtWidgets import (QWidget, QFrame, QLabel, QPushButton, QComboBox, QCheckBox,
+from PySide6.QtWidgets import (QWidget, QFrame, QLabel, QLineEdit, QPushButton, QComboBox, QCheckBox,
     QVBoxLayout, QHBoxLayout, QGroupBox, QSplitter, QScrollArea,
     QSpinBox, QDoubleSpinBox, QProgressBar, QTextEdit, QMessageBox, QSizePolicy, QStackedWidget, QApplication, QDialog, QStyle)
 from .viewer import VideoView, MotionView
@@ -762,6 +762,38 @@ def build_workspace(w):
     settings.addLayout(neutral_row)
     w.set_neutral_face.setEnabled(False)
     w.reset_neutral_face.setEnabled(False)
+    colab_group = group("Compute Backend", settings)
+    colab_group.addWidget(QLabel('Run AI Inference On'))
+    w.backend_choice = QComboBox()
+    w.backend_choice.addItem("Google Colab Pro (Cloud)", "colab")
+    w.backend_choice.addItem("Local GPU", "local")
+    w.backend_choice.setToolTip(tooltip_text(
+        "Google Colab Pro runs AI models on your Colab GPU through a Google Drive folder (Stream files mode keeps models off your local SSD). Local GPU runs installed local CUDA runtimes."))
+    colab_group.addWidget(w.backend_choice)
+    w.colab_panel = QWidget()
+    colab_panel_layout = QVBoxLayout(w.colab_panel)
+    colab_panel_layout.setContentsMargins(0, 2, 0, 0)
+    colab_panel_layout.addWidget(QLabel('Google Drive Folder'))
+    drive_row = QHBoxLayout()
+    drive_row.setContentsMargins(0, 0, 0, 0)
+    w.colab_drive_input = QLineEdit()
+    w.colab_drive_input.setPlaceholderText(r'G:\My Drive\RGBMoCap')
+    w.colab_drive_input.setToolTip(tooltip_text(
+        "Folder inside Google Drive for Desktop (set to Stream files mode so models stay in the cloud)."))
+    drive_row.addWidget(w.colab_drive_input, 1)
+    w.colab_drive_browse = QPushButton('Browse...')
+    w.colab_drive_browse.clicked.connect(w.browse_colab_drive)
+    drive_row.addWidget(w.colab_drive_browse)
+    colab_panel_layout.addLayout(drive_row)
+    w.colab_status_label = WrappedLabel('Colab Offline · Start RGBMoCap_Colab_Worker.ipynb')
+    w.colab_status_label.setObjectName('muted')
+    colab_panel_layout.addWidget(w.colab_status_label)
+    w.colab_notebook_button = QPushButton('Open Colab Notebook Folder')
+    w.colab_notebook_button.setToolTip(tooltip_text(
+        "Open the folder containing RGBMoCap_Colab_Worker.ipynb so you can upload it to Google Colab Pro."))
+    w.colab_notebook_button.clicked.connect(w.open_colab_notebook_folder)
+    colab_panel_layout.addWidget(w.colab_notebook_button)
+    colab_group.addWidget(w.colab_panel)
     processing = group("Processing Resources", settings)
     processing.addWidget(QLabel('Resource Mode'))
     w.compute_mode = QComboBox()

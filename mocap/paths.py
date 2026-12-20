@@ -10,9 +10,16 @@ MODELS = HOME / "models"
 PROJECTS = HOME / "projects"
 UPSTREAM = ROOT / "third_party"
 COMPAT = ROOT / "native_compat"
+NATIVE_SUFFIX = ".pyd" if os.name == "nt" else ".so"
+CORRECTION_BIN = UPSTREAM / "KimodoMotionCorrection/bin"
 
 
 def worker_command(stage: str, *args: str) -> list[str]:
+    if os.environ.get('RGB_MOCAP_THIN_BUILD') == '1':
+        from .colab_config import is_local_thin_stage
+        if is_local_thin_stage(stage, args):
+            from .thin_worker import command as thin_command
+            return thin_command(stage, args)
     if stage == 'face_track':
         from .face_runtime import command as face_command
         return face_command(args)

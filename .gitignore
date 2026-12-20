@@ -2,6 +2,10 @@
 .venv*/
 .bootstrap/
 .runtime/
+.build_env/
+build/
+dist/
+smoke_test.*
 .setup/
 /SETUP_RECEIPT.json
 .build-inputs/

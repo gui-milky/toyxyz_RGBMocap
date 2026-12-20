@@ -9,6 +9,19 @@ def file_stat(path):
     return [value.st_size,value.st_mtime_ns]
 
 
+def stat_matches(actual, expected, *, tolerance_ns=1000):
+    """Compare `[size, mtime_ns]` with sub-microsecond tolerance.
+
+    Linux ext4 stores 1ns mtime resolution while Windows NTFS truncates
+    `os.utime(..., ns=...)` to 100ns multiples.
+    """
+    if not isinstance(actual, (list, tuple)) or not isinstance(expected, (list, tuple)):
+        return False
+    if len(actual) != 2 or len(expected) != 2:
+        return False
+    return actual[0] == expected[0] and abs(int(actual[1]) - int(expected[1])) < tolerance_ns
+
+
 def pending_path(project,kind,stage):
     return Path(project)/f'{kind}_{stage}_pending.json'
 
@@ -63,7 +76,7 @@ def artifacts_current(project,kind):
         source=project/RESULTS[kind][0]
         if receipt.exists():
             record=json.loads(receipt.read_text(encoding='utf-8'))
-            if record.get('version')!=1 or file_stat(source)!=record['source_stat']:return False
+            if record.get('version')!=1 or not stat_matches(file_stat(source),record['source_stat']):return False
             if record.get('camera_alignment')!=alignment:return False
             state_path=project/'project.json'
             state=json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {}
@@ -72,13 +85,13 @@ def artifacts_current(project,kind):
             if not all(name in outputs for name in (f'{kind}_joints.npz',f'{kind}_motion.bvh',f'{kind}_mesh.json')):return False
             mesh=json.loads((project/f'{kind}_mesh.json').read_text(encoding='utf-8'))
             if mesh['frames_file'] not in outputs:return False
-            if not all(Path(name).name==name and file_stat(project/name)==stamp for name,stamp in outputs.items()):return False
+            if not all(Path(name).name==name and stat_matches(file_stat(project/name),stamp) for name,stamp in outputs.items()):return False
             from .models import BY_KEY
             if state.get('pipeline',{}).get('model')=='mamma':
                 from .mamma_body import body_path
                 model=body_path(project)
             else:model=BY_KEY['smplh' if mesh.get('representation')=='smplh' else 'smplx'].path
-            return not model.is_file() or file_stat(model)==record['model_stat']
+            return not model.is_file() or stat_matches(file_stat(model),record['model_stat'])
         if alignment is not None:return False
         # Existing baked projects remain usable. Their mesh metadata already
         # ties the generation to its source tensor. Version 3 corrections must
@@ -89,13 +102,13 @@ def artifacts_current(project,kind):
         mesh=project/f'{kind}_mesh.json'
         if source.exists() and mesh.exists():
             info=json.loads(mesh.read_text(encoding='utf-8'))
-            if file_stat(source)!=[info['source_size'],info['source_mtime_ns']]:return False
+            if not stat_matches(file_stat(source),[info['source_size'],info['source_mtime_ns']]):return False
             from .models import BY_KEY
             from .mamma_body import body_path
             state_path=project/'project.json'
             mamma=state_path.exists() and json.loads(state_path.read_text(encoding='utf-8')).get('pipeline',{}).get('model')=='mamma'
             model=body_path(project) if mamma else BY_KEY['smplh' if info.get('representation')=='smplh' else 'smplx'].path
-            return not model.is_file() or file_stat(model)==[info['model_size'],info['model_mtime_ns']]
+            return not model.is_file() or stat_matches(file_stat(model),[info['model_size'],info['model_mtime_ns']])
         return True  # Legacy joint-only preview projects without motion tensors.
     except (OSError,ValueError,KeyError,TypeError):return False
 

@@ -145,13 +145,13 @@ def result_is_current(project, kind, ignore_contacts=False):
         return not kind.startswith("corrected_")  # Only original legacy projects.
     try:
         if kind.startswith("corrected_"):
-            from .result_artifacts import pending_path,file_stat
+            from .result_artifacts import pending_path,file_stat,stat_matches
             if pending_path(project,kind,'correct').exists():return False
             if not result_is_current(project,base_result(kind)):return False
             report=json.loads((project/f"{kind}_correction.json").read_text(encoding="utf-8"))
             if report.get('version',1)>=3:
-                if file_stat(project/RESULTS[kind][0])!=report.get('output_stat'):return False
-                if file_stat(project/f'{kind}_contacts.npz')!=report.get('contacts_stat'):return False
+                if not stat_matches(file_stat(project/RESULTS[kind][0]),report.get('output_stat')):return False
+                if not stat_matches(file_stat(project/f'{kind}_contacts.npz'),report.get('contacts_stat')):return False
             state=json.loads((project/'project.json').read_text(encoding="utf-8"))
             from .correction_settings import correction_options,effective_options
             if (correction_options(report.get('options',{}), model=tool.key, result=kind)
@@ -175,8 +175,9 @@ def result_is_current(project, kind, ignore_contacts=False):
                 if model_path.is_file():
                     model=model_path.stat()
                     if report['model_stat']!=[model.st_size,model.st_mtime_ns]:return False
+        from .result_artifacts import stat_matches
         sources = json.loads(metadata.read_text(encoding="utf-8"))
-        return all((project/name).is_file() and [(project/name).stat().st_size, (project/name).stat().st_mtime_ns] == stat
+        return all((project/name).is_file() and stat_matches([(project/name).stat().st_size, (project/name).stat().st_mtime_ns], stat)
                    for name, stat in sources.items())
     except (OSError, ValueError,KeyError,TypeError):
         return False

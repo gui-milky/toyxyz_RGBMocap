@@ -72,7 +72,7 @@ STAGES.update(people='Find People',sam31_people='Find People with SAM 3.1',perso
 STAGES.update(flow_camera='Estimate Scene Camera / VGGT-Omega', flow_features='Extract Body and Hand Features / SAM', flowhmr='Reconstruct Motion / FlowHMR', flow_export='Prepare FlowHMR Preview and FBX', import_model='Import Model')
 STAGES.update(exmr_preprocess='ExMR Body, Hand and Foot Keypoints',exmr_features='ExMR Body and Hand Features',exmr='Reconstruct Motion / ExMR')
 
-STAGES.update(flow_batch='Process FlowHMR Motion',exmr_batch='Process ExMR Motion',gvhmr_batch='GVHMR Multi-person',features='GVHMR Image Observations')
+STAGES.update(flow_batch='Process FlowHMR Motion',exmr_batch='Process ExMR Motion',gvhmr_batch='GVHMR Multi-person',features='GVHMR Image Observations',refresh_models='Refresh Colab Model Status')
 
 class ModelDownloadDialog(QDialog):
     """Readable, selectable provider instructions with bounded scrolling."""
@@ -320,6 +320,11 @@ class ModelsDialog(QDialog):
                 'The separate ViDiHand2 runtime can also use existing checkpoints in its own folder.')
             note.setWordWrap(True)
             self.workflow_panel.addWidget(note)
+        from .colab_config import is_colab_mode
+        if is_colab_mode():
+            note = QLabel('Google Colab Pro mode: models live on Google Drive (Stream files). Auto Download runs on Colab directly into Drive without downloading checkpoints to this PC.')
+            note.setWordWrap(True)
+            self.workflow_panel.addWidget(note)
         from .sam31_runtime import SUPPORTED
         if key in SUPPORTED:
             note = QLabel('SAM 3.1 is optional. Run Setup_SAM31.cmd with RGB MoCap closed before using it.')
@@ -349,30 +354,41 @@ class ModelsDialog(QDialog):
             return ()
 
     def refresh_inventory(self):
+        from .colab_config import is_colab_mode, remote_models_status
         from .model_manager import file_size, installed_models, physical_bytes
+        colab = is_colab_mode()
+        remote_status = remote_models_status() if colab else None
         key = self.workflow_filter.currentData()
         selected = self.selected_models()
         self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
         self.removable = set()
         all_files = []
+        cloud_total = 0
         rows = []
         for model in installed_models():
-            files = self.inspect_model_files(model)
-            all_files.extend(files)
             consumers = self.consumers[model.key]
             if (key and key not in consumers) or (self.dedicated_only.isChecked() and len(consumers) != 1):
                 continue
-            status = 'Protected'
-            if files and all(item is not None for item in files):
-                self.removable.add(model.key)
-                status = 'Ready' if ready(model) else 'Needs verification'
-            rows.append((model, status, physical_bytes(files) if files else None))
+            if colab:
+                entry_info = (remote_status or {}).get(model.key) or {}
+                size = entry_info.get('size')
+                if isinstance(size, int) and size > 0:
+                    cloud_total += size
+                rows.append((model, 'Ready (Cloud)', size if isinstance(size, int) else None))
+            else:
+                files = self.inspect_model_files(model)
+                all_files.extend(files)
+                status = 'Protected'
+                if files and all(item is not None for item in files):
+                    self.removable.add(model.key)
+                    status = 'Ready' if ready(model) else 'Needs verification'
+                rows.append((model, status, physical_bytes(files) if files else None))
         self.table.setRowCount(len(rows))
         for index, (model, status, size) in enumerate(rows):
             for column, text in enumerate((model.name, model.path.name, self.usage_text(model.key), status)):
                 item = QTableWidgetItem(text)
-                item.setToolTip(str(model.path) if column < 2 else text)
+                item.setToolTip(('Google Drive: models/' + model.relative) if colab and column < 2 else (str(model.path) if column < 2 else text))
                 item.setData(Qt.UserRole, model.key)
                 self.table.setItem(index, column, item)
             item = ModelSizeItem(file_size(size) if size is not None else 'Unknown')
@@ -382,7 +398,10 @@ class ModelsDialog(QDialog):
                 for column in range(self.table.columnCount()):
                     self.table.item(index, column).setSelected(True)
         self.table.setSortingEnabled(True)
-        self.storage_total.setText(f'Total known model files: {file_size(physical_bytes(all_files))}')
+        if colab:
+            self.storage_total.setText(f'Cloud models on Google Drive: {file_size(cloud_total)} (0 B stored locally)')
+        else:
+            self.storage_total.setText(f'Total known model files: {file_size(physical_bytes(all_files))}')
         self.sync_delete_button()
 
     def selected_models(self):
@@ -528,7 +547,7 @@ class ModelsDialog(QDialog):
         if row_state != self._row_state:
             self.sync_progress_visibility()
             self.refresh()
-        setup = w.current_stage in {"download", "import_model"}
+        setup = w.current_stage in {"download", "import_model", "refresh_models"}
         if w.busy and setup:
             self._observing_setup = True
         state = (w.busy, setup, w.cancelled, w.failed, w.status.text(),w.task_info.text(),
@@ -613,7 +632,8 @@ class ModelsDialog(QDialog):
             dialog.deleteLater()
 
     def import_local_model(self, key, picker_parent=None):
-        from .models import BY_KEY
+        from .colab_config import drive_root_path, is_colab_mode
+        from .models import BY_KEY, import_model_to_drive
         if self.window.busy:
             return
         if key not in {model.key for model in self.models}:
@@ -621,8 +641,21 @@ class ModelsDialog(QDialog):
         model = BY_KEY[key]
         name, _ = QFileDialog.getOpenFileName(picker_parent or self, 'Import ' + model.name, '',
             f'Model file ({model.path.name});;All files (*)')
-        if name:
-            self.start_model_jobs([('import_model', ['--model', key, '--video', name])])
+        if not name:
+            return
+        if is_colab_mode():
+            drive_root = drive_root_path()
+            if drive_root is None:
+                QMessageBox.warning(self, 'Google Drive required', 'Select your Google Drive folder in Compute Backend first.')
+                return
+            try:
+                target = import_model_to_drive(key, Path(name), drive_root)
+                self.window.log.append(f'Copied {model.name} to Google Drive: {target}')
+                self.start_model_jobs([('refresh_models', [])])
+            except (OSError, ValueError) as error:
+                QMessageBox.warning(self, 'Import to Google Drive failed', str(error))
+            return
+        self.start_model_jobs([('import_model', ['--model', key, '--video', name])])
 
 
 
@@ -723,6 +756,7 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
         self.task_timer.timeout.connect(self.update_task_progress)
         # Initialize the same model-specific visibility used on selector changes.
         # Otherwise the empty GVHMR stack reserves the FlowHMR page height.
+        self.init_colab()
         self.select_model()
         self._reset_starting_settings = False
         self.apply_default_settings()
@@ -752,6 +786,10 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
         self.finger_smoothing.setEnabled(smoothing_supported and self.motion_correction.isChecked() and not self.busy)
         self.compute_mode.setEnabled(not self.busy)
         self.resource_safety.setEnabled(not self.busy)
+        if hasattr(self, 'backend_choice'):
+            self.backend_choice.setEnabled(not self.busy)
+            self.colab_drive_input.setEnabled(not self.busy)
+            self.colab_drive_browse.setEnabled(not self.busy)
         stages = tool.stages(self.htd_refine.isChecked(), self.footmr_refine.isChecked(), handflow=self.handflow_refine.isChecked())
         from .models import STAGE_REQUIREMENTS, BY_KEY
         required = {key for stage in stages for key in STAGE_REQUIREMENTS.get(stage, ())}
@@ -864,6 +902,90 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
                            not result_is_current(self.project,'corrected_'+base_result(self.active_result)))
         self.motion_view.set_correction_floor(self.floor_height.value() if self.project is not None else None,
             automatic=self.auto_floor.isChecked(),pending=pending,enabled=enabled)
+
+    def init_colab(self):
+        from .colab_config import load_settings
+        cfg = load_settings()
+        self.backend_choice.blockSignals(True)
+        idx = self.backend_choice.findData(cfg.get('backend', 'local'))
+        self.backend_choice.setCurrentIndex(max(0, idx))
+        self.backend_choice.blockSignals(False)
+        self.colab_drive_input.blockSignals(True)
+        self.colab_drive_input.setText(cfg.get('drive_root', ''))
+        self.colab_drive_input.blockSignals(False)
+        self.backend_choice.currentIndexChanged.connect(self.backend_changed)
+        self.colab_drive_input.editingFinished.connect(self.colab_drive_changed)
+        self._colab_timer = QTimer(self)
+        self._colab_timer.setInterval(5000)
+        self._colab_timer.timeout.connect(self.refresh_colab_status)
+        self._colab_timer.start()
+        self.sync_colab_ui()
+
+    def sync_colab_ui(self):
+        from .colab_config import COLAB_UNSUPPORTED_TOOLS, is_colab_mode
+        colab = is_colab_mode()
+        self.colab_panel.setVisible(colab)
+        model = self.model_choice.model()
+        for i in range(self.model_choice.count()):
+            key = self.model_choice.itemData(i)
+            item = model.item(i) if hasattr(model, 'item') else None
+            if item is not None:
+                unsupported = colab and key in COLAB_UNSUPPORTED_TOOLS
+                item.setEnabled(not unsupported)
+                if unsupported:
+                    self.model_choice.setItemData(
+                        i,
+                        tooltip_text('Local Windows GPU only (not available in Google Colab Pro mode).'),
+                        Qt.ToolTipRole,
+                    )
+        if colab and self.model_choice.currentData() in COLAB_UNSUPPORTED_TOOLS:
+            fallback = self.model_choice.findData('exmr')
+            if fallback >= 0:
+                self.model_choice.setCurrentIndex(fallback)
+        self.refresh_colab_status()
+
+    def backend_changed(self, *_):
+        from .colab_config import invalidate_models_status_cache, save_settings
+        backend = self.backend_choice.currentData() or 'local'
+        save_settings({'backend': backend})
+        invalidate_models_status_cache()
+        self.sync_colab_ui()
+        self.update_readiness()
+
+    def colab_drive_changed(self):
+        from .colab_config import invalidate_models_status_cache, save_settings
+        path = self.colab_drive_input.text().strip()
+        save_settings({'drive_root': path})
+        invalidate_models_status_cache()
+        self.refresh_colab_status()
+        self.update_readiness()
+
+    def browse_colab_drive(self):
+        start = self.colab_drive_input.text().strip() or str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(self, 'Select Google Drive RGBMoCap Folder', start)
+        if chosen:
+            self.colab_drive_input.setText(chosen)
+            self.colab_drive_changed()
+
+    def open_colab_notebook_folder(self):
+        from .colab_config import colab_notebook_path
+        nb = colab_notebook_path()
+        folder = nb.parent
+        if folder.is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+            self.status.setText(f'Upload {nb.name} to Google Colab Pro and click Run All.')
+        else:
+            QMessageBox.warning(self, 'Notebook missing', f'Could not find {nb}')
+
+    def refresh_colab_status(self):
+        from .colab_config import drive_root_path, format_heartbeat_label, is_colab_mode, worker_heartbeat
+        if not is_colab_mode():
+            return
+        root = drive_root_path()
+        hb = worker_heartbeat(root)
+        text, online = format_heartbeat_label(hb, root)
+        self.colab_status_label.setText(text)
+        set_appearance_style(self.colab_status_label, 'color:#6ee7a0; font-weight:600;' if online else 'color:#ffb45c;')
 
     def show_model_guide(self):
         from .model_guide import ModelGuideDialog
@@ -1935,6 +2057,58 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
             arguments=['--request',str(self._batch_request),'--project',str(self.job_project)]
         if stage=='gemx_reconstruct':
             self._batch_request=Path(arguments[arguments.index('--request')+1])
+        from .colab_config import should_run_on_colab
+        env_vars = {
+            'PYTHONIOENCODING': 'utf-8',
+            'PYTHONUNBUFFERED': '1',
+            'RGB_MOCAP_COMPUTE_MODE': str(self.compute_mode.currentData() or 'auto'),
+            'RGB_MOCAP_RESOURCE_SAFETY': '1' if self._job_resource_safety else '0',
+            'RGB_MOCAP_FLOW_INTERVAL': str(self.flow_sampling.currentData()),
+            'RGB_MOCAP_FLOW_CAMERA_MODEL': self.flow_camera_model.currentData() or '',
+            'RGB_MOCAP_FLOW_VGGT_OPT': '1' if self.flow_vggt_opt.isChecked() else '0',
+            'RGB_MOCAP_FLOW_FAST_SAM': '1' if self.fast_sam.isChecked() else '0',
+            'RGB_MOCAP_FLOW_BATCH4': '1' if self.flow_batch4.isChecked() else '0',
+            'RGB_MOCAP_FLOW_GPU_CROP': '1' if self.flow_gpu_crop.isChecked() else '0',
+            'RGB_MOCAP_FLOW_HAND_STRIDE4': '1' if self.flow_hand_stride4.isChecked() else '0',
+            'RGB_MOCAP_FLOW_HAMER': '1' if self.flow_hamer.isChecked() else '0',
+            'RGB_MOCAP_EXMR_OPTIONS': json.dumps({
+                'static_camera': self.exmr_camera.currentData(),
+                'smoothing': 'global' if self.exmr_smoothing.isChecked() else 'none',
+            }),
+        }
+        if should_run_on_colab(stage, arguments):
+            from .colab_bridge import ColabJobProcess
+            coalesced = [(stage, list(arguments))]
+            # Coalesce consecutive Colab stages targeting the same project to
+            # avoid redundant Google Drive round-trips between pipeline steps.
+            if stage not in ('download', 'refresh_models', 'diagnose', 'prepare', 'people', 'sam31_people', 'person'):
+                while self.jobs:
+                    peek_stage, peek_args = self.jobs[0]
+                    resolved_args = ['--project', str(self.project)] if peek_args is None and self.project else list(peek_args or [])
+                    if self.project and '--project' not in resolved_args and peek_stage in {'export', 'flow_export', 'footmr', 'handflow', 'correct', 'sam31_people', 'vidihand_arms'}:
+                        resolved_args = ['--project', str(self.project), *resolved_args]
+                    peek_project = Path(resolved_args[resolved_args.index('--project') + 1]) if '--project' in resolved_args else None
+                    if not should_run_on_colab(peek_stage, resolved_args):
+                        break
+                    if peek_stage in ('flow_batch', 'exmr_batch', 'gvhmr_batch', 'download', 'refresh_models', 'diagnose', 'prepare', 'people', 'sam31_people', 'person'):
+                        break
+                    if peek_project != self.job_project:
+                        break
+                    self.jobs.pop(0)
+                    coalesced.append((peek_stage, resolved_args))
+            self._queued_task_estimates = [self.task_descriptor(s, a) for s, a in self.jobs]
+            self.process = ColabJobProcess(
+                coalesced,
+                local_project=self.job_project,
+                env_vars=env_vars,
+                parent=self,
+            )
+            self.process.readyReadStandardOutput.connect(self.read_stdout)
+            self.process.readyReadStandardError.connect(self.read_stderr)
+            self.process.finished.connect(self.process_finished)
+            self.process.errorOccurred.connect(self.process_error)
+            self.process.start_remote()
+            return
         try:
             if stage == 'flow_soma':
                 command = self.soma_command()
@@ -1951,19 +2125,8 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
         self.process = QProcess(self)
         self.process.setWorkingDirectory(str(ROOT))
         environment = QProcessEnvironment.systemEnvironment()
-        environment.insert("PYTHONIOENCODING", "utf-8")
-        environment.insert("PYTHONUNBUFFERED", "1")
-        environment.insert("RGB_MOCAP_COMPUTE_MODE", self.compute_mode.currentData())
-        environment.insert('RGB_MOCAP_RESOURCE_SAFETY','1' if self._job_resource_safety else '0')
-        environment.insert('RGB_MOCAP_FLOW_INTERVAL',str(self.flow_sampling.currentData()))
-        environment.insert('RGB_MOCAP_FLOW_CAMERA_MODEL', self.flow_camera_model.currentData() or '')
-        environment.insert('RGB_MOCAP_FLOW_VGGT_OPT','1' if self.flow_vggt_opt.isChecked() else '0')
-        environment.insert('RGB_MOCAP_FLOW_FAST_SAM','1' if self.fast_sam.isChecked() else '0')
-        environment.insert('RGB_MOCAP_FLOW_BATCH4','1' if self.flow_batch4.isChecked() else '0')
-        environment.insert('RGB_MOCAP_FLOW_GPU_CROP','1' if self.flow_gpu_crop.isChecked() else '0')
-        environment.insert('RGB_MOCAP_FLOW_HAND_STRIDE4','1' if self.flow_hand_stride4.isChecked() else '0')
-        environment.insert('RGB_MOCAP_FLOW_HAMER','1' if self.flow_hamer.isChecked() else '0')
-        environment.insert('RGB_MOCAP_EXMR_OPTIONS',json.dumps({'static_camera':self.exmr_camera.currentData(),'smoothing':'global' if self.exmr_smoothing.isChecked() else 'none'}))
+        for env_key, env_value in env_vars.items():
+            environment.insert(env_key, env_value)
         self.process.setProcessEnvironment(environment)
         self.process.readyReadStandardOutput.connect(self.read_stdout)
         self.process.readyReadStandardError.connect(self.read_stderr)
@@ -2048,6 +2211,19 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
         if self.people_event(event):
             self._queued_task_estimates=[self.task_descriptor(s,a) for s,a in self.jobs]
             self.update_task_progress();return
+        if kind == 'colab_stage':
+            next_stage = event.get('stage')
+            if isinstance(next_stage, str) and next_stage:
+                self.current_stage = next_stage
+                self._batch_inner_stage = next_stage
+                if next_stage in {'gvhmr', 'refine', 'footmr', 'handflow', 'correct',
+                                  'flow_camera', 'flow_features', 'flowhmr',
+                                  'exmr_preprocess', 'exmr_features', 'exmr',
+                                  'flow_batch', 'exmr_batch', 'gvhmr_batch'}:
+                    self._batch_has_motion = True
+                if next_stage in STAGES:
+                    self.status.setText(STAGES[next_stage] + '...')
+            return
         if kind=='batch_item_start':
             self.job_project=Path(event['project']);self._batch_inner_stage=event['stage']
             self._task_actor=f"Actor/take {event['index']}/{event['count']}"
@@ -2182,6 +2358,11 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
         self.cancelled = True
         self.jobs.clear()
         worker = self.process
+        from .colab_bridge import ColabJobProcess
+        if isinstance(worker, ColabJobProcess) and isValid(worker):
+            worker.kill()
+            self.status.setText("Cancelling Colab job... Completed stages will be reused next time.")
+            return
         if worker and isValid(worker) and worker.processId():
             if os.name == "nt":
                 # Stop FFmpeg/other descendants before losing their parent PID.

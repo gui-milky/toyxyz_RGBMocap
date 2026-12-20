@@ -8,7 +8,7 @@ import time
 import traceback
 from pathlib import Path
 
-from .paths import ROOT
+from .paths import CORRECTION_BIN, NATIVE_SUFFIX, ROOT
 from .storage import atomic_json, sha256
 from .resource_cache import code_hash
 from .motion_tools import MOTION_TOOLS, resolve_motion_result, RESULTS, result_sources, result_options, result_is_current, base_result, body_result, has_handflow, require_supported_project, UnsupportedMotionTool
@@ -75,7 +75,7 @@ def fingerprint(stage, project, result="auto", _worker_hash=None, _legacy_routin
         sources.append(Path(__file__).with_name('correction_settings.py'))
         sources.append(Path(__file__).with_name('foot_contacts.py'))
         sources.append(Path(__file__).with_name('option_tracks.py'))
-        sources.extend((ROOT/'third_party/KimodoMotionCorrection/bin').glob('*.pyd'))
+        sources.extend(CORRECTION_BIN.glob('*'+NATIVE_SUFFIX))
     if stage in ('correct','export'):
         sources.append(Path(__file__).with_name('result_artifacts.py'))
     if stage == "pva":

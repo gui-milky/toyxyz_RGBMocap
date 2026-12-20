@@ -32,16 +32,47 @@ def profile_for(stage, args=()):
         if model not in {None,'gvhmr','exmr','mamma','prompthmr'}: raise RuntimeError('Unsupported saved motion model: '+str(model))
     return 'shared'
 
+WINDOWS = os.name == 'nt'
+
+
+def _minor(version):
+    return 'python' + '.'.join(version.split('.')[:2])
+
+
+def interpreter(folder, version):
+    """Private CPython path for Windows or POSIX managed runtimes."""
+    return Path(folder) / 'python.exe' if WINDOWS else Path(folder) / 'bin' / _minor(version)
+
+
+def site_packages(folder, version):
+    return Path(folder) / 'Lib/site-packages' if WINDOWS else Path(folder) / 'lib' / _minor(version) / 'site-packages'
+
+
+def venv_interpreter(folder):
+    return Path(folder) / ('Scripts/python.exe' if WINDOWS else 'bin/python')
+
+
+def _version_matches(actual: str, expected: str, *, colab_mode: bool = False) -> bool:
+    if actual == expected:
+        return True
+    if colab_mode and '+cu' in expected:
+        base_expected = expected.split('+', 1)[0]
+        base_actual, sep, local = actual.partition('+')
+        if base_actual == base_expected and (not sep or local.startswith('cu')):
+            return True
+    return False
+
+
 def command(root,stage,args=(),*,frozen):
     root=Path(root);key=profile_for(stage,args);spec=PROFILES[key]
     if frozen or os.environ.get('RGB_MOCAP_MANAGED') == '1':
         base=PROFILES[spec['base']] if spec['base'] else spec
-        python=root/base['folder']/'python.exe'
+        python=interpreter(root/base['folder'], base['python'])
         if not (root/spec['folder']).is_dir() or not python.is_file():
             raise RuntimeError(key+' runtime is missing. Run Setup to repair this installation.')
         # Isolated mode ignores PYTHONIOENCODING/PYTHONUTF8 from the GUI.
         return [str(python),'-I','-X','utf8',str(root/'worker_boot.py'),stage,*map(str,args)]
-    python=root/spec['dev']/'Scripts/python.exe'
+    python=venv_interpreter(root/spec['dev'])
     if not python.is_file(): raise RuntimeError(key+' development runtime is missing. Prepare its pinned environment.')
     return [str(python),'-X','utf8','-m','mocap.worker_progress',stage,*map(str,args)]
 
@@ -50,14 +81,15 @@ def activate(root,key,base_root=None):
     import importlib.metadata as metadata
     import importlib.util
     import sys
+    colab_mode = os.environ.get('RGB_MOCAP_COLAB_MODE') == '1'
     root=Path(root).resolve();spec=PROFILES[key]
     base=PROFILES[spec['base']] if spec['base'] else spec
     base_root=Path(base_root).resolve() if base_root else root
-    python=base_root/base['folder']/'python.exe'
+    python=interpreter(base_root/base['folder'], base['python'])
     if Path(sys.executable).resolve()!=python.resolve():
         raise RuntimeError('Wrong interpreter for '+key+'. Run Setup to repair this installation.')
     if '.'.join(map(str,sys.version_info[:3]))!=spec['python']: raise RuntimeError('Unexpected Python version for '+key)
-    site=base_root/base['folder']/'Lib/site-packages'
+    site=site_packages(base_root/base['folder'], base['python'])
     overlay=root/spec['folder'] if spec['base'] else site
     if not overlay.is_dir(): raise RuntimeError(key+' runtime is missing. Run Setup to repair it.')
     if spec['base']: sys.path.insert(0,str(overlay))
@@ -65,9 +97,9 @@ def activate(root,key,base_root=None):
     paths={}
     for name,version in spec['packages'].items():
         dist=metadata.distribution(name);module=importlib.util.find_spec(name)
-        if dist.version!=version or module is None or not module.origin:
+        if not _version_matches(dist.version, version, colab_mode=colab_mode) or module is None or not module.origin:
             raise RuntimeError('Incompatible '+name+' in '+key+'. Run Setup to repair it.')
         actual=Path(module.origin).resolve();expected=overlay if name in own else site
         if not actual.is_relative_to(expected.resolve()): raise RuntimeError('Unexpected '+name+' import path in '+key+': '+str(actual))
         paths[name]=str(actual)
-    return dict(profile=key,python=str(python),packages=spec['packages'],imports=paths)
+    return dict(profile=key,python=str(python),packages=spec['packages'],imports=paths,colab_mode=colab_mode)
