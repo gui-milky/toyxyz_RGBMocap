@@ -289,6 +289,7 @@ def setup_runtimes(
     link_drive_models(repo_root, drive_root, data_root)
 
     runtime_folders = [
+        '.setup/python',
         'runtime',
         'runtime_flow',
         'runtime_hand',
@@ -321,17 +322,33 @@ def setup_runtimes(
         def make_profile(py_ver: str, folder: str, specs: list[str], local_pkgs: list[str], *, base_site: Path | None = None):
             target_dir = repo_root / folder
             py_minor = '.'.join(py_ver.split('.')[:2])
+            print(f'[colab_setup] Preparing {folder} (Python {py_ver}, {len(specs)} packages)...', flush=True)
             if base_site is None:
                 subprocess.run([str(uv), 'python', 'install', py_ver, '--install-dir', str(py_install_dir), '--no-bin'], check=True, env=env)
-                subprocess.run([str(uv), 'venv', '--python', py_ver, str(target_dir)], check=True, env=env)
+                subprocess.run([str(uv), 'venv', '--clear', '--python', py_ver, str(target_dir)], check=True, env=env)
                 py_bin = target_dir / 'bin' / ('python' + py_minor)
                 site_dir = target_dir / 'lib' / ('python' + py_minor) / 'site-packages'
-                cmd = [str(uv), 'pip', 'install', '--python', str(py_bin), '--extra-index-url', torch_index, *specs]
+                cmd = [
+                    str(uv), 'pip', 'install',
+                    '--python', str(py_bin),
+                    '--no-deps',
+                    '--index-strategy', 'unsafe-best-match',
+                    '--extra-index-url', torch_index,
+                    *specs,
+                ]
             else:
                 target_dir.mkdir(parents=True, exist_ok=True)
                 py_bin = repo_root / 'runtime' / 'bin' / 'python3.10'
                 site_dir = target_dir
-                cmd = [str(uv), 'pip', 'install', '--python', str(py_bin), '--target', str(target_dir), '--extra-index-url', torch_index, *specs]
+                cmd = [
+                    str(uv), 'pip', 'install',
+                    '--python', str(py_bin),
+                    '--target', str(target_dir),
+                    '--no-deps',
+                    '--index-strategy', 'unsafe-best-match',
+                    '--extra-index-url', torch_index,
+                    *specs,
+                ]
             if specs:
                 subprocess.run(cmd, check=True, env=env)
             for local_name in local_pkgs:
