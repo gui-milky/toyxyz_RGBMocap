@@ -225,6 +225,8 @@ def _mock_run_stage(stage: str, args: list[str], project_dir: Path, events: Even
 
 
 def _build_worker_command(repo_root: Path, stage: str, args: list[str]) -> list[str]:
+    os.environ['RGB_MOCAP_MANAGED'] = '1'
+    os.environ['RGB_MOCAP_COLAB_MODE'] = '1'
     from mocap.paths import worker_command
     if stage == 'face_track':
         return [str(repo_root / 'runtime_exmr' / 'bin' / 'python3.12'), '-B', '-I', '-X', 'utf8', '-u', str(repo_root / 'face_worker_boot.py'), *args]

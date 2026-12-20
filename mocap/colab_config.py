@@ -15,7 +15,7 @@ from .paths import HOME
 from .storage import atomic_json
 
 SETTINGS_FILE = HOME / 'colab_settings.json'
-HEARTBEAT_MAX_AGE_SECONDS = 45.0
+HEARTBEAT_MAX_AGE_SECONDS = 120.0
 
 COLAB_UNSUPPORTED_TOOLS = frozenset({'mamma', 'prompthmr', 'gemx', 'vidihand2'})
 
